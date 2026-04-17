@@ -1,86 +1,284 @@
-<!-- 只展示关键修改部分，你直接替换对应代码 -->
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>360 VR Player Ultimate+++</title>
+
+<style>
+body { margin:0; background:#000; overflow:hidden; font-family:sans-serif; }
+
+#playerContainer {
+  width:100vw;
+  height:100vh;
+}
+
+#ui {
+  position:fixed; top:10px; left:10px; z-index:10;
+}
+
+#controls {
+  position:fixed;
+  bottom:20px;
+  left:50%;
+  transform:translateX(-50%);
+  width:80%;
+  background:rgba(0,0,0,0.6);
+  padding:10px;
+  border-radius:10px;
+  color:#fff;
+  opacity:0;
+  transition:opacity 0.3s;
+}
+
+.row { display:flex; align-items:center; gap:10px; }
+
+input[type="range"] { width:100%; }
+
+#volumeBox { position:relative; }
+
+#volumeSlider {
+  position:absolute;
+  bottom:30px;
+  left:50%;
+  transform:translateX(-50%);
+  height:100px;
+  display:none;
+}
+
+#fullscreenBtn {
+  position:fixed;
+  right:20px;
+  bottom:20px;
+  z-index:10;
+  background:rgba(0,0,0,0.5);
+  padding:8px 10px;
+  border-radius:8px;
+  color:#fff;
+  cursor:pointer;
+}
+
+#resetView {
+  position:fixed;
+  right:20px;
+  top:50%;
+  transform:translateY(-50%);
+  padding:10px 12px;
+  border-radius:10px;
+  background:rgba(255,255,255,0.15);
+  backdrop-filter: blur(10px);
+  color:#fff;
+  cursor:pointer;
+  z-index:10;
+}
+</style>
+</head>
+
+<body>
+
+<div id="playerContainer"></div>
+
+<div id="ui">
+  <input id="url" placeholder="粘贴 mp4 或 m3u8" style="width:400px;">
+  <button onclick="loadVideo()">播放</button>
+</div>
+
+<div id="controls">
+  <div class="row">
+    <button onclick="togglePlay()">▶ / ⏸</button>
+    <span id="time">0:00 / 0:00</span>
+    <select id="quality"></select>
+
+    <div id="volumeBox">
+      <button onclick="toggleVolume()">🔊</button>
+      <input type="range" id="volumeSlider" min="0" max="1" step="0.01" value="1">
+    </div>
+  </div>
+
+  <input type="range" id="progress" min="0" max="100" value="0">
+</div>
+
+<div id="resetView">重置</div>
+<div id="fullscreenBtn">⛶</div>
+
+<script src="https://cdn.jsdelivr.net/npm/three@0.157/build/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/hls.js@latest"></script>
 
 <script>
+let camera, scene, renderer, video, texture, hls;
+let container = document.getElementById("playerContainer");
+let controls = document.getElementById("controls");
 
-// ✅ iOS关键：防止强制全屏
-video = document.createElement('video');
-video.setAttribute("playsinline", "");
-video.setAttribute("webkit-playsinline", "");
-video.crossOrigin = "anonymous";
+let lon = 90, lat = 0;
+let isUserInteracting = false;
+let startX, startY, onDownLon, onDownLat;
+let hideTimer;
 
+init();
+animate();
 
-// =====================
-// ✅ 触摸控制（核心）
-// =====================
-let touchStartX = 0;
-let touchStartY = 0;
-let startLon, startLat;
-let startDist = 0;
+function init(){
+  scene = new THREE.Scene();
 
-renderer.domElement.addEventListener("touchstart", e=>{
-  showControls();
+  camera = new THREE.PerspectiveCamera(90, window.innerWidth/window.innerHeight, 1, 1100);
 
-  if(e.touches.length === 1){
-    touchStartX = e.touches[0].clientX;
-    touchStartY = e.touches[0].clientY;
-    startLon = lon;
-    startLat = lat;
-  }
+  renderer = new THREE.WebGLRenderer();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  container.appendChild(renderer.domElement);
 
-  if(e.touches.length === 2){
-    let dx = e.touches[0].clientX - e.touches[1].clientX;
-    let dy = e.touches[0].clientY - e.touches[1].clientY;
-    startDist = Math.sqrt(dx*dx + dy*dy);
-  }
-});
+  const geometry = new THREE.SphereGeometry(500,60,40);
+  geometry.scale(-1,1,1);
 
-renderer.domElement.addEventListener("touchmove", e=>{
-  e.preventDefault();
+  video = document.createElement('video');
+  video.crossOrigin = "anonymous";
 
-  // 单指旋转
-  if(e.touches.length === 1){
-    lon = (touchStartX - e.touches[0].clientX)*0.1 + startLon;
-    lat = (e.touches[0].clientY - touchStartY)*0.1 + startLat;
-  }
+  texture = new THREE.VideoTexture(video);
+  scene.add(new THREE.Mesh(geometry,new THREE.MeshBasicMaterial({map:texture})));
 
-  // 双指缩放
-  if(e.touches.length === 2){
-    let dx = e.touches[0].clientX - e.touches[1].clientX;
-    let dy = e.touches[0].clientY - e.touches[1].clientY;
-    let dist = Math.sqrt(dx*dx + dy*dy);
+  // 鼠标控制
+  document.addEventListener('mousedown', e=>{
+    isUserInteracting = true;
+    startX = e.clientX;
+    startY = e.clientY;
+    onDownLon = lon;
+    onDownLat = lat;
+  });
 
-    let delta = startDist - dist;
-    camera.fov += delta * 0.05;
+  document.addEventListener('mousemove', e=>{
+    if(isUserInteracting){
+      lon = (startX - e.clientX)*0.1 + onDownLon;
+      lat = (e.clientY - startY)*0.1 + onDownLat;
+    }
+  });
 
+  document.addEventListener('mouseup', ()=> isUserInteracting=false);
+
+  // 缩放
+  document.addEventListener('wheel', e=>{
+    camera.fov += e.deltaY*0.05;
     camera.fov = Math.max(30, Math.min(100, camera.fov));
     camera.updateProjectionMatrix();
+  });
 
-    startDist = dist;
-  }
-}, { passive:false });
+  // UI显示
+  document.addEventListener("mousemove", e=>{
+    if(e.clientY > window.innerHeight-120) showControls();
+    else hideControls();
+  });
 
+  // resize（关键）
+  window.addEventListener("resize", onResize);
+  document.addEventListener("fullscreenchange", onResize);
 
-// =====================
-// ✅ 点击显示UI（替代hover）
-// =====================
-renderer.domElement.addEventListener("touchend", ()=>{
-  showControls();
-});
+  // 进度
+  document.getElementById("progress").addEventListener("input", e=>{
+    video.currentTime = (e.target.value/100)*video.duration;
+  });
 
+  // 音量
+  document.getElementById("volumeSlider").addEventListener("input", e=>{
+    video.volume = e.target.value;
+  });
 
-// =====================
-// ✅ iOS全屏兼容
-// =====================
-document.getElementById("fullscreenBtn").onclick = ()=>{
-  if(!document.fullscreenElement){
-    if(container.requestFullscreen){
-      container.requestFullscreen();
-    } else if(container.webkitRequestFullscreen){
-      container.webkitRequestFullscreen();
+  // 时间
+  video.addEventListener("timeupdate", ()=>{
+    if(video.duration){
+      document.getElementById("progress").value = (video.currentTime/video.duration)*100;
+      document.getElementById("time").innerText =
+        format(video.currentTime)+" / "+format(video.duration);
     }
-  } else {
-    document.exitFullscreen();
-  }
-};
+  });
 
+  // 重置
+  document.getElementById("resetView").onclick = ()=>{
+    lon = 90; lat = 0;
+  };
+
+  // 全屏
+  document.getElementById("fullscreenBtn").onclick = ()=>{
+    if(!document.fullscreenElement){
+      container.requestFullscreen();
+    }else{
+      document.exitFullscreen();
+    }
+  };
+
+  // 快捷键
+  document.addEventListener("keydown", e=>{
+    if(e.code==="Space"){ e.preventDefault(); togglePlay(); }
+  });
+}
+
+// ⭐ 真正关键：尺寸更新
+function onResize(){
+  let width = window.innerWidth;
+  let height = window.innerHeight;
+
+  camera.aspect = width / height;
+  camera.updateProjectionMatrix();
+
+  renderer.setSize(width, height);
+}
+
+// 其他函数保持不变
+function toggleVolume(){
+  let v = document.getElementById("volumeSlider");
+  v.style.display = v.style.display==="block"?"none":"block";
+}
+
+function loadVideo(){
+  let url=document.getElementById("url").value;
+
+  if(hls) hls.destroy();
+
+  if(url.endsWith(".m3u8")){
+    hls=new Hls();
+    hls.loadSource(url);
+    hls.attachMedia(video);
+    hls.on(Hls.Events.MANIFEST_PARSED, ()=> video.play());
+  }else{
+    video.src=url;
+    video.play();
+  }
+}
+
+function togglePlay(){
+  if(video.paused) video.play();
+  else video.pause();
+}
+
+function showControls(){
+  controls.style.opacity="1";
+  clearTimeout(hideTimer);
+  hideTimer=setTimeout(()=>controls.style.opacity="0",2000);
+}
+
+function hideControls(){
+  clearTimeout(hideTimer);
+  hideTimer=setTimeout(()=>controls.style.opacity="0",500);
+}
+
+function format(t){
+  let m=Math.floor(t/60);
+  let s=Math.floor(t%60);
+  return m+":"+(s<10?"0":"")+s;
+}
+
+function animate(){
+  requestAnimationFrame(animate);
+
+  lat=Math.max(-85,Math.min(85,lat));
+  let phi=THREE.MathUtils.degToRad(90-lat);
+  let theta=THREE.MathUtils.degToRad(lon);
+
+  camera.lookAt(
+    500*Math.sin(phi)*Math.cos(theta),
+    500*Math.cos(phi),
+    500*Math.sin(phi)*Math.sin(theta)
+  );
+
+  renderer.render(scene,camera);
+}
 </script>
+
+</body>
+</html>
